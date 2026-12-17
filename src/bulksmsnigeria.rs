@@ -253,7 +253,7 @@ fn outcome(http: u16, body: &Value) -> Outcome {
     refused(kind, message)
 }
 
-#[cfg(all(test, feature = "multitexter"))]
+#[cfg(all(test, feature = "termii", feature = "multitexter"))]
 mod tests {
     use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};

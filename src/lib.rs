@@ -2,11 +2,12 @@
 //!
 //! One [`Sms`] to one person goes in, and [`Gateway::send`] answers with an
 //! [`Outcome`]: accepted, certainly not sent, or unknown. `Unknown` is kept
-//! apart on purpose. Neither provider takes an idempotency key, so a text that
+//! apart on purpose. No provider takes an idempotency key, so a text that
 //! may have gone must not be sent again by itself, nor its cost given back.
 //!
 //! | Feature          | Type                               |
 //! | ---------------- | ---------------------------------- |
+//! | `termii`         | [`termii::Termii`]                 |
 //! | `bulksmsnigeria` | [`bulksmsnigeria::BulkSmsNigeria`] |
 //! | `multitexter`    | [`multitexter::MultiTexter`]       |
 //!
@@ -15,7 +16,11 @@
 
 // With no provider feature on, the shared plumbing has no caller yet.
 #![cfg_attr(
-    not(any(feature = "bulksmsnigeria", feature = "multitexter")),
+    not(any(
+        feature = "termii",
+        feature = "bulksmsnigeria",
+        feature = "multitexter"
+    )),
     allow(dead_code, unused_macros, unused_variables)
 )]
 
@@ -28,6 +33,8 @@ use thiserror::Error;
 pub mod bulksmsnigeria;
 #[cfg(feature = "multitexter")]
 pub mod multitexter;
+#[cfg(feature = "termii")]
+pub mod termii;
 pub mod text;
 
 // ── The neutral shapes ───────────────────────────────────────────────────────
@@ -153,6 +160,12 @@ pub enum Error {
         /// The provider's own words.
         message: String,
     },
+    /// What was posted to a webhook is not signed with the account's key.
+    #[error("{provider}: the signature does not match")]
+    Signature {
+        /// Which provider.
+        provider: &'static str,
+    },
 }
 
 /// The result type of this crate.
@@ -164,6 +177,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Gateway {
+    /// Termii.
+    #[cfg(feature = "termii")]
+    Termii(termii::Termii),
     /// BulkSMSNigeria.
     #[cfg(feature = "bulksmsnigeria")]
     BulkSmsNigeria(bulksmsnigeria::BulkSmsNigeria),
@@ -176,6 +192,8 @@ pub enum Gateway {
 macro_rules! each {
     ($self:ident, $p:ident => $call:expr) => {
         match $self {
+            #[cfg(feature = "termii")]
+            Gateway::Termii($p) => $call,
             #[cfg(feature = "bulksmsnigeria")]
             Gateway::BulkSmsNigeria($p) => $call,
             #[cfg(feature = "multitexter")]
@@ -184,12 +202,18 @@ macro_rules! each {
     };
 }
 
-#[cfg(any(feature = "bulksmsnigeria", feature = "multitexter"))]
+#[cfg(any(
+    feature = "termii",
+    feature = "bulksmsnigeria",
+    feature = "multitexter"
+))]
 impl Gateway {
-    /// `bulksmsnigeria` or `multitexter`.
+    /// `termii`, `bulksmsnigeria` or `multitexter`.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
+            #[cfg(feature = "termii")]
+            Self::Termii(_) => termii::NAME,
             #[cfg(feature = "bulksmsnigeria")]
             Self::BulkSmsNigeria(_) => bulksmsnigeria::NAME,
             #[cfg(feature = "multitexter")]
@@ -212,7 +236,7 @@ impl Gateway {
     }
 
     /// The credit left, as a plain decimal in the provider's own measure:
-    /// naira at BulkSMSNigeria, the account's `amount` at MultiTexter.
+    /// naira at Termii and BulkSMSNigeria, the account's `amount` at MultiTexter.
     ///
     /// # Errors
     /// The provider could not be reached or refused the question.
@@ -246,14 +270,16 @@ pub(crate) async fn fetch(
     ))
 }
 
-/// [`fetch`] for a question: no text is at stake, so a failure is an error.
+/// [`fetch`] for a question: no text is at stake, so a failure is an error. It
+/// loses its address, whose query may carry the key.
 pub(crate) async fn ask(
     provider: &'static str,
     request: reqwest::RequestBuilder,
 ) -> Result<(u16, Value)> {
-    fetch(request)
-        .await
-        .map_err(|source| Error::Request { provider, source })
+    fetch(request).await.map_err(|source| Error::Request {
+        provider,
+        source: source.without_url(),
+    })
 }
 
 /// What a failed request says about the text it carried: only one that never
@@ -315,14 +341,27 @@ impl Delivery {
         let word = word.trim().to_ascii_lowercase();
         match word.as_str() {
             "delivrd" | "delivered" | "success" => Self::Delivered,
-            "undeliv" | "undelivered" | "undeliverable" | "expired" | "rejectd" | "rejected"
-            | "failed" | "deleted" => Self::Failed,
+            "undeliv"
+            | "undelivered"
+            | "undeliverable"
+            | "expired"
+            | "rejectd"
+            | "rejected"
+            | "failed"
+            | "message failed"
+            | "deleted"
+            | "dnd active on phone number" => Self::Failed,
             _ => Self::Pending,
         }
     }
 }
 
-#[cfg(all(test, feature = "bulksmsnigeria", feature = "multitexter"))]
+#[cfg(all(
+    test,
+    feature = "termii",
+    feature = "bulksmsnigeria",
+    feature = "multitexter"
+))]
 pub(crate) mod tests {
     use super::*;
 
@@ -348,7 +387,13 @@ pub(crate) mod tests {
     fn a_word_nobody_explained_is_not_a_failure() {
         assert_eq!(Delivery::read("DELIVERED"), Delivery::Delivered);
         assert_eq!(Delivery::read("UNDELIV"), Delivery::Failed);
-        for word in ["DELIVEREDPP", "SENT", "sent awaiting status", ""] {
+        for word in [
+            "DELIVEREDPP",
+            "SENT",
+            "Message Sent",
+            "sent awaiting status",
+            "",
+        ] {
             assert_eq!(Delivery::read(word), Delivery::Pending, "{word}");
         }
     }

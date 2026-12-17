@@ -145,7 +145,7 @@ fn outcome(http: u16, body: &Value) -> Outcome {
     refused(kind, message)
 }
 
-#[cfg(all(test, feature = "bulksmsnigeria"))]
+#[cfg(all(test, feature = "termii", feature = "bulksmsnigeria"))]
 mod tests {
     use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
