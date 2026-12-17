@@ -241,13 +241,13 @@ fn outcome(http: u16, body: &Value) -> Outcome {
     let message = sentence(http, body);
     let code = loose(body, "/code").or_else(|| loose(body, "/error/code"));
     let kind = match code.as_deref().and_then(|c| c.strip_prefix("BSNG-")) {
-        // Processing failed, or the service did: it does not say at what point.
-        Some("4000" | "4001" | "5000" | "5001") => return Outcome::Unknown(message),
         _ if http >= 500 => return Outcome::Unknown(message),
         Some("4003") => RefusalKind::Busy,
         Some("2003" | "2004" | "2011") => RefusalKind::Sender,
         Some(c) if c.starts_with('1') || c.starts_with('3') => RefusalKind::Account,
         Some(c) if c.starts_with('2') || c == "4002" => RefusalKind::Message,
+        // Processing failed, or the service did: it does not say at what point.
+        Some(c) if c.starts_with('4') || c.starts_with('5') => return Outcome::Unknown(message),
         _ => return by_http(http, message),
     };
     refused(kind, message)
@@ -316,6 +316,7 @@ mod tests {
             (500, "BSNG-4000", None),
             (503, "BSNG-4001", None),
             (500, "BSNG-5000", None),
+            (400, "BSNG-5002", None),
             (200, "BSNG-9999", None),
         ] {
             let expected = kind.map_or_else(|| Outcome::Unknown("no".into()), |k| refused(k, "no"));

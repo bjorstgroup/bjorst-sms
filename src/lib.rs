@@ -282,10 +282,15 @@ pub(crate) async fn ask(
     })
 }
 
-/// What a failed request says about the text it carried: only one that never
-/// connected certainly sent nothing.
+/// What a failed request says about the text it carried: only one that could
+/// not be made, or never connected, certainly sent nothing.
 pub(crate) fn unsent(e: &reqwest::Error) -> Outcome {
-    if e.is_connect() {
+    if e.is_builder() {
+        refused(
+            RefusalKind::Account,
+            "the provider's address or key cannot be used",
+        )
+    } else if e.is_connect() {
         refused(RefusalKind::Busy, "the provider could not be reached")
     } else if e.is_timeout() {
         Outcome::Unknown("the provider did not answer in time".to_owned())
@@ -428,6 +433,15 @@ pub(crate) mod tests {
             gone.send(&sms()).await,
             Outcome::Refused(Refusal {
                 kind: RefusalKind::Busy,
+                ..
+            })
+        ));
+
+        let wrong = termii::Termii::new("k", "https://not an address");
+        assert!(matches!(
+            wrong.send(&sms()).await,
+            Outcome::Refused(Refusal {
+                kind: RefusalKind::Account,
                 ..
             })
         ));
